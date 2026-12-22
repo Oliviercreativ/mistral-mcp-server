@@ -1,5 +1,4 @@
 node_modules/
-dist/
 
 # Clés API : ne jamais publier
 .env

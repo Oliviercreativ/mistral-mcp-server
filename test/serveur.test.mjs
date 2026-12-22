@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { indexPages, versSrt, versTexte } from "../dist/format.js";
+import { indexPages, versSrt, versTexte } from "../src/format.ts";
 
 const SEGMENTS = [
   { start: 0, end: 3.2, text: " Bonjour et bienvenue.", speaker_id: "speaker_1" },

@@ -51,7 +51,7 @@ const CONSEILS: Record<number, string> = {
 
 async function appeler<T>(chemin: string, corps: FormData | object, signal: AbortSignal): Promise<T> {
   const cle = process.env.MISTRAL_API_KEY;
-  if (!cle) throw new Error("MISTRAL_API_KEY est absente. Ajoute-la dans le fichier .env du serveur, puis relance-le.");
+  if (!cle) throw new Error("MISTRAL_API_KEY est absente. Plugin : renseigne la clé dans la configuration du plugin mistral. Serveur seul : ajoute-la dans le fichier .env. Puis ouvre une nouvelle session.");
 
   const formulaire = corps instanceof FormData;
   let reponse: Response;
@@ -143,7 +143,7 @@ const ecraser = z.boolean().default(false).describe("Remplacer les fichiers de s
 const annotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 
 function creerServeur(): McpServer {
-  const serveur = new McpServer({ name: "mistral-mcp-server", version: "1.0.0" });
+  const serveur = new McpServer({ name: "mistral-mcp-server", version: "1.1.0" });
 
   serveur.registerTool(
     "transcrire",

@@ -1,6 +1,6 @@
 {
   "name": "mistral-mcp-server",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Serveur MCP Mistral : transcrire, parler, ocr",
   "type": "module",
@@ -11,7 +11,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --legal-comments=eof --outfile=dist/index.js",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "test": "npm run build && node --test test/*.test.mjs"
   },
@@ -25,6 +25,7 @@
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^24.19.5",
+    "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
   "license": "MIT"

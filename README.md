@@ -1,6 +1,6 @@
 # mistral-mcp-server
 
-Serveur MCP local qui donne à Claude trois outils Mistral.
+Plugin Claude Code et serveur MCP local qui donnent à Claude trois outils Mistral.
 
 Projet indépendant, sans lien avec Mistral AI ni Anthropic.
 
@@ -12,30 +12,42 @@ Projet indépendant, sans lien avec Mistral AI ni Anthropic.
 
 [Tarifs à jour](https://docs.mistral.ai/inference/pricing)
 
-## Installation
+## Installation dans Claude Code (plugin)
 
-Il faut Node.js 22.9 ou plus.
+Il faut Node.js 22 ou plus et une clé API Mistral (console.mistral.ai).
 
-1. Récupérer et compiler le projet :
+```bash
+claude plugin marketplace add Oliviercreativ/mistral-mcp-server
+```
+
+```bash
+claude plugin install mistral@oliviercreativ
+```
+
+Dans Claude Code, renseigner ensuite la clé : `/plugin`, onglet Installed, `mistral`, Configure.
+Claude Code la range dans son coffre à identifiants, pas dans ses réglages. Ouvrir enfin une nouvelle session.
+
+Mise à jour : `claude plugin update mistral@oliviercreativ`.
+
+## Installation du serveur MCP seul
+
+Pour les autres clients MCP, ou pour garder la clé dans un fichier `.env`. Il faut Node.js 22.9 ou plus.
+
+1. Récupérer le projet (le code compilé est inclus, rien à installer) :
 
    ```bash
-   git clone https://github.com/Oliviercreativ/mistral-mcp-server.git
-   cd mistral-mcp-server
-   npm install && npm run build
+   git clone https://github.com/Oliviercreativ/mistral-mcp-server.git && cd mistral-mcp-server
    ```
 
-2. Copier `.env.example` en `.env` et y coller sa propre clé API Mistral (console.mistral.ai).
-   Le fichier `.env` est ignoré par Git : la clé reste sur la machine.
-3. Depuis ce dossier, déclarer le serveur dans Claude Code :
+2. Copier `.env.example` en `.env` et y coller sa clé. Git ignore ce fichier : la clé reste sur la machine.
+3. Déclarer dans le client la commande `node --env-file-if-exists=/chemin/.env /chemin/dist/index.js`.
+   Dans Claude Code, depuis ce dossier :
 
    ```bash
    claude mcp add mistral --scope user -- node "--env-file-if-exists=$PWD/.env" "$PWD/dist/index.js"
    ```
 
-4. Ouvrir une nouvelle session Claude.
-
-La commande enregistre le chemin du dossier : si le dossier bouge, faire
-`claude mcp remove mistral --scope user`, puis relancer l'étape 3.
+Ne pas activer le plugin et le serveur seul en même temps : les outils seraient en double.
 
 ## Bon à savoir
 
@@ -47,9 +59,11 @@ La commande enregistre le chemin du dossier : si le dossier bouge, faire
 - MP3, WAV, FLAC, OGG et WEBM sont documentés par Mistral pour la transcription. M4A a été testé avec succès ; MP4, AAC et OPUS sont tentés sans garantie.
 - Un appel échoue si Mistral met plus de 5 minutes à répondre : découper alors l'audio.
 
-## Tests
+## Développement
 
-`npm test` lance un vrai client MCP face à une fausse API Mistral : ni clé ni coût.
+`npm install`, puis `npm test` : compile, puis lance un vrai client MCP face à une fausse API Mistral (ni clé ni coût).
+Il faut Node.js 22.18 ou plus. `dist/index.js` est versionné, car Claude Code n'exécute pas de compilation :
+lancer `npm test` avant chaque commit, et augmenter `version` dans `.claude-plugin/plugin.json` à chaque publication.
 
 ## Licence
 

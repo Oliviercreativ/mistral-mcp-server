@@ -1,0 +1,45 @@
+{
+  "name": "mistral",
+  "version": "1.1.0",
+  "description": "Transcription audio avec sous-titres, synthèse vocale et OCR, avec l'API Mistral",
+  "author": {
+    "name": "Oliviercreativ",
+    "url": "https://github.com/Oliviercreativ"
+  },
+  "homepage": "https://github.com/Oliviercreativ/mistral-mcp-server",
+  "repository": "https://github.com/Oliviercreativ/mistral-mcp-server",
+  "license": "MIT",
+  "keywords": [
+    "mistral",
+    "voxtral",
+    "transcription",
+    "tts",
+    "ocr",
+    "mcp"
+  ],
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "Clé API Mistral",
+      "description": "À créer sur console.mistral.ai. Les appels sont facturés sur ton compte Mistral.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "mistral": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/dist/index.js"
+      ],
+      "env": {
+        "MISTRAL_API_KEY": "${user_config.api_key}"
+      }
+    }
+  },
+  "network": {
+    "hosts": [
+      "api.mistral.ai"
+    ]
+  }
+}

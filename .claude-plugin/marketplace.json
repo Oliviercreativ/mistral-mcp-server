@@ -1,0 +1,12 @@
+{
+  "name": "oliviercreativ",
+  "description": "Plugins Claude Code d'Oliviercreativ",
+  "owner": { "name": "Oliviercreativ", "url": "https://github.com/Oliviercreativ" },
+  "plugins": [
+    {
+      "name": "mistral",
+      "source": "./",
+      "description": "Transcription audio avec sous-titres, synthèse vocale et OCR, avec l'API Mistral"
+    }
+  ]
+}
