@@ -14,7 +14,13 @@ const SEGMENTS = [
   { start: 3.2, end: 5, text: " On commence.", speaker_id: "speaker_1" },
   { start: 3661.5, end: 3663, text: " Merci !", speaker_id: "speaker_2" }
 ];
-let api, client, dossier, requetes, prochaine;
+const VOIX = [
+  { id: "u1", slug: "voice_592", name: "Marie", languages: ["fr"], gender: "female", type: "preset" },
+  { id: "u2", slug: "fr_marie_sad", name: "Marie - Sad", languages: ["fr_fr"], gender: "female", type: "preset" },
+  { id: "u3", slug: "voice_483", name: "Elena", languages: ["es"], gender: "female", type: "preset" },
+  { id: "u4", slug: null, name: "Ma voix", languages: ["fr"], gender: "neutral", type: "custom" }
+];
+let api, client, dossier, requetes, prochaine, base;
 
 async function connecter(env) {
   const c = new Client({ name: "test", version: "1.0.0" });
@@ -33,6 +39,14 @@ const fichier = (nom, contenu = "x") => {
 
 before(async () => {
   api = createServer((req, res) => {
+    if (req.method === "GET") {
+      // Deux voix par page, pour vérifier la pagination.
+      const debut = Number(new URL(req.url, "http://x").searchParams.get("page_token") ?? 0);
+      const suite = debut + 2 < VOIX.length ? String(debut + 2) : null;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: VOIX.slice(debut, debut + 2), next_page_token: suite }));
+      return;
+    }
     const morceaux = [];
     req.on("data", (m) => morceaux.push(m)).on("end", async () => {
       const brut = Buffer.concat(morceaux);
@@ -46,7 +60,12 @@ before(async () => {
     });
   });
   await new Promise((ok) => api.listen(0, "127.0.0.1", ok));
-  client = await connecter({ MISTRAL_API_KEY: "cle-test", MISTRAL_BASE_URL: `http://127.0.0.1:${api.address().port}` });
+  base = {
+    MISTRAL_API_KEY: "cle-test",
+    MISTRAL_BASE_URL: `http://127.0.0.1:${api.address().port}`,
+    CLAUDE_PLUGIN_DATA: mkdtempSync(join(tmpdir(), "mistral-mcp-data-"))
+  };
+  client = await connecter(base);
 });
 after(async () => {
   await client?.close();
@@ -57,9 +76,9 @@ beforeEach(() => {
   requetes = [];
 });
 
-test("expose exactement les 3 outils", async () => {
+test("expose exactement les 4 outils", async () => {
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["ocr", "parler", "transcrire"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["ocr", "parler", "reglages", "transcrire"]);
 });
 
 test("transcrire : envoie l'audio, écrit .txt et .srt", async () => {
@@ -110,6 +129,49 @@ test("parler : voix française, format selon l'extension", async () => {
   assert.ok((await appel("parler", { texte: "Bonjour", sortie: join(dossier, "x.txt") })).erreur);
   assert.ok((await appel("parler", { texte: "Bonjour", sortie: "relatif.mp3" })).erreur);
   assert.equal(requetes.length, 1);
+});
+
+test("reglages : liste, enregistre, et parler s'en sert après redémarrage", async () => {
+  const env = { ...base, CLAUDE_PLUGIN_DATA: join(dossier, "pas", "encore", "créé") };
+  let c = await connecter(env);
+  try {
+    const depart = await appel("reglages", {}, c);
+    assert.match(depart.texte, /^Voix : Marie\nLangue : français\n/);
+    assert.doesNotMatch(depart.texte, /enregistrés/);
+    // Voix perso en tête, Julien présent même si Mistral ne le liste pas, pas de voix espagnole.
+    const noms = [...depart.texte.matchAll(/^- (.+?) \(/gm)].map((m) => m[1]);
+    assert.equal(noms[0], "Ma voix");
+    assert.ok(noms.includes("Julien") && noms.includes("Marie - Sad") && !noms.includes("Elena"));
+
+    const espagnol = await appel("reglages", { langue: "es" }, c);
+    assert.match(espagnol.texte, /Marie n'est pas une voix native/);
+    assert.match(espagnol.texte, /- Elena \(voice_483\), femme/);
+    const elena = await appel("reglages", { voix: "ELENA" }, c);
+    assert.doesNotMatch(elena.texte, /pas une voix native/);
+
+    await c.close();
+    c = await connecter(env);
+    prochaine = { json: { audio_data: Buffer.from("son").toString("base64") } };
+    const r = await appel("parler", { texte: "Hola", sortie: join(dossier, "es.mp3") }, c);
+    assert.match(r.texte, /Voix : Elena \(espagnol\)/);
+    assert.equal(requetes[0].corps.voice_id, "voice_483");
+    assert.equal(requetes[0].corps.language, "es");
+
+    await appel("parler", { texte: "Salut", sortie: join(dossier, "fr.mp3"), voix: "ma voix", langue: "fr" }, c);
+    assert.equal(requetes[1].corps.voice_id, "u4");
+    assert.match((await appel("reglages", {}, c)).texte, /^Voix : Elena\nLangue : espagnol/);
+  } finally {
+    await c.close();
+  }
+});
+
+test("reglages : une valeur inconnue ne change rien et ne paie rien", async () => {
+  for (const args of [{ langue: "xx" }, { voix: "Gérard" }, { langue: "es", voix: "Gérard" }]) {
+    assert.ok((await appel("reglages", args)).erreur);
+  }
+  assert.ok((await appel("parler", { texte: "a", sortie: join(dossier, "a.mp3"), voix: "Gérard" })).erreur);
+  assert.match((await appel("reglages", { voix_de: "es" })).texte, /^Voix : Marie\nLangue : français[^]*Elena/);
+  assert.equal(requetes.length, 0);
 });
 
 test("ocr : PDF et image, pages converties, .md écrit", async () => {

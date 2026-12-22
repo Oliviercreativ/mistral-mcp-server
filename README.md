@@ -1,6 +1,6 @@
 # mistral-mcp-server
 
-Plugin Claude Code et serveur MCP local qui donnent à Claude trois outils Mistral.
+Plugin Claude Code et serveur MCP local qui donnent à Claude la transcription, la voix et l'OCR de Mistral.
 
 Projet indépendant, sans lien avec Mistral AI ni Anthropic.
 
@@ -9,8 +9,19 @@ Projet indépendant, sans lien avec Mistral AI ni Anthropic.
 | `transcrire` | audio | `.txt` par intervenant et `.srt`, à côté de l'audio | 0,0035 $/min |
 | `parler` | texte | `.mp3`, `.wav`, `.flac` ou `.opus` | 13 $/M caractères |
 | `ocr` | PDF, DOCX, PPTX, XLSX, image | `.md`, à côté du document | 4 $/1 000 pages |
+| `reglages` | voix, langue | voix et langue par défaut de `parler` | gratuit |
 
 [Tarifs à jour](https://docs.mistral.ai/inference/pricing)
+
+## Choisir la voix et la langue
+
+Avec le plugin, deux commandes ouvrent une liste de choix :
+
+- `/mistral:voix`, ou directement `/mistral:voix camille`
+- `/mistral:langue`, ou directement `/mistral:langue espagnol`
+
+Le choix est gardé pour les sessions suivantes. Avec le serveur seul, le demander à Claude : « utilise toujours la voix de Camille ».
+Ces réglages ne concernent que la lecture : la transcription détecte la langue toute seule.
 
 ## Installation dans Claude Code (plugin)
 
@@ -53,8 +64,8 @@ Ne pas activer le plugin et le serveur seul en même temps : les outils seraient
 
 - Les fichiers traités sont envoyés à Mistral.
 - Aucun fichier existant n'est remplacé sans `ecraser=true`. Le contrôle a lieu avant l'appel payant.
-- Voix françaises : marie, manon, lea, camille, julien, baptiste. Tout autre `voice_id` Mistral marche aussi,
-  y compris une voix clonée enregistrée dans l'espace Mistral (avec l'accord de la personne).
+- `reglages` liste les voix de chaque langue, y compris celles clonées dans l'espace Mistral (avec l'accord de la personne).
+  Une voix peut lire une autre langue que la sienne, avec un accent possible.
 - Mistral n'horodate que les segments. Dans le `.srt`, les longs segments sont découpés et leurs temps estimés.
 - MP3, WAV, FLAC, OGG et WEBM sont documentés par Mistral pour la transcription. M4A a été testé avec succès ; MP4, AAC et OPUS sont tentés sans garantie.
 - Un appel échoue si Mistral met plus de 5 minutes à répondre : découper alors l'audio.

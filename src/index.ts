@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { indexPages, versSrt, versTexte, type Segment } from "./format.js";
+import { chercherVoix, ecrireReglages, lireReglages, nomLangue, VOIX_FR, type Voix } from "./reglages.js";
 
 const URL_API = process.env.MISTRAL_BASE_URL ?? "https://api.mistral.ai";
 const LIMITE_REPONSE = 25_000;
@@ -30,14 +31,6 @@ const TYPES_OCR: Record<string, string> = {
   ".avif": "image/avif",
   ".heic": "image/heic"
 };
-const VOIX_FR: Record<string, string> = {
-  marie: "voice_592",
-  manon: "voice_3137",
-  lea: "voice_589",
-  camille: "voice_3141",
-  julien: "voice_3159",
-  baptiste: "voice_3161"
-};
 
 // ---- Appels à l'API Mistral ----
 
@@ -49,7 +42,8 @@ const CONSEILS: Record<number, string> = {
   429: "Quota ou limite de débit atteint. Attends une minute ou vérifie le plan du compte Mistral."
 };
 
-async function appeler<T>(chemin: string, corps: FormData | object, signal: AbortSignal): Promise<T> {
+/** Sans corps, la requête est un GET. */
+async function appeler<T>(chemin: string, corps: FormData | object | undefined, signal: AbortSignal): Promise<T> {
   const cle = process.env.MISTRAL_API_KEY;
   if (!cle) throw new Error("MISTRAL_API_KEY est absente. Plugin : renseigne la clé dans la configuration du plugin mistral. Serveur seul : ajoute-la dans le fichier .env. Puis ouvre une nouvelle session.");
 
@@ -57,12 +51,12 @@ async function appeler<T>(chemin: string, corps: FormData | object, signal: Abor
   let reponse: Response;
   try {
     reponse = await fetch(`${URL_API}${chemin}`, {
-      method: "POST",
+      method: corps ? "POST" : "GET",
       headers: {
         Authorization: `Bearer ${cle}`,
-        ...(formulaire ? {} : { "Content-Type": "application/json" })
+        ...(corps && !formulaire ? { "Content-Type": "application/json" } : {})
       },
-      body: formulaire ? corps : JSON.stringify(corps),
+      body: formulaire ? corps : corps && JSON.stringify(corps),
       signal
     });
   } catch (erreur) {
@@ -80,6 +74,48 @@ async function appeler<T>(chemin: string, corps: FormData | object, signal: Abor
   }
   return (await reponse.json()) as T;
 }
+
+// ---- Voix ----
+
+async function listerVoix(signal: AbortSignal): Promise<Voix[]> {
+  const voix = new Map(VOIX_FR.map((v) => [v.id, v]));
+  let suite: string | null | undefined;
+  do {
+    const requete = new URLSearchParams({ page_size: "50", ...(suite ? { page_token: suite } : {}) });
+    const page = await appeler<{
+      data: { id: string; slug?: string | null; name: string; languages?: string[] | null; gender?: string | null; type?: string }[];
+      next_page_token?: string | null;
+    }>(`/v2/audio/voices?${requete}`, undefined, signal);
+    for (const v of page.data) {
+      const id = v.slug ?? v.id;
+      voix.set(id, {
+        id,
+        nom: v.name,
+        langues: [...new Set((v.languages ?? []).map((l) => l.split(/[_-]/)[0].toLowerCase()))],
+        genre: v.gender ?? "",
+        perso: v.type === "custom"
+      });
+    }
+    suite = page.next_page_token;
+  } while (suite);
+  return [...voix.values()].sort((a, b) => Number(b.perso) - Number(a.perso) || a.nom.localeCompare(b.nom, "fr"));
+}
+
+async function trouverVoix(demande: string, signal: AbortSignal): Promise<Voix> {
+  const connue = chercherVoix(demande, VOIX_FR) ?? chercherVoix(demande, await listerVoix(signal));
+  if (!connue) throw new Error(`Voix « ${demande} » introuvable. L'outil reglages liste les voix de chaque langue.`);
+  return connue;
+}
+
+function verifierLangue(code: string): string {
+  const nom = nomLangue(code);
+  if (!nom) throw new Error(`Langue « ${code} » inconnue. Code attendu, ex. 'fr', 'en' ou 'es'.`);
+  return nom;
+}
+
+const GENRES: Record<string, string> = { female: "femme", male: "homme", neutral: "neutre" };
+const decrire = (v: Voix) =>
+  `- ${v.nom} (${v.id})${GENRES[v.genre] ? `, ${GENRES[v.genre]}` : ""}${v.perso ? ", voix personnelle" : ""}`;
 
 // ---- Fichiers ----
 
@@ -143,7 +179,7 @@ const ecraser = z.boolean().default(false).describe("Remplacer les fichiers de s
 const annotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 
 function creerServeur(): McpServer {
-  const serveur = new McpServer({ name: "mistral-mcp-server", version: "1.1.0" });
+  const serveur = new McpServer({ name: "mistral-mcp-server", version: "1.2.0" });
 
   serveur.registerTool(
     "transcrire",
@@ -208,12 +244,12 @@ Exemple : « fais les sous-titres de cet épisode » -> fichier="/Users/moi/epis
       description: `Génère un fichier audio à partir d'un texte avec Mistral Voxtral TTS (payant, facturé au caractère).
 
 Envoie du texte prêt à être lu : sans Markdown, URL ni emoji.
-Exemple : « fais une version audio de cet article » -> texte="...", sortie="/Users/moi/article.mp3", voix="marie"`,
+Exemple : « fais une version audio de cet article » -> texte="...", sortie="/Users/moi/article.mp3"`,
       inputSchema: z.strictObject({
         texte: z.string().trim().min(1).describe("Texte à lire"),
         sortie: z.string().describe("Chemin absolu du fichier à créer. L'extension choisit le format : .mp3, .wav, .flac ou .opus"),
-        voix: z.string().trim().min(1).default("marie").describe("Voix françaises : marie, manon, lea, camille, julien, baptiste. Accepte aussi tout voice_id Mistral."),
-        langue: z.string().regex(/^[a-z]{2,3}$/).default("fr").describe("Langue parlée, ex. 'fr' ou 'en'"),
+        voix: z.string().trim().min(1).optional().describe("Nom ou identifiant, ex. 'camille'. Omettre pour la voix choisie dans reglages (Marie au départ)."),
+        langue: z.string().regex(/^[a-z]{2,3}$/).optional().describe("Langue du texte, ex. 'en'. À préciser si elle diffère de celle choisie dans reglages (français au départ)."),
         ecraser
       }),
       annotations
@@ -222,6 +258,10 @@ Exemple : « fais une version audio de cet article » -> texte="...", sortie="/U
       const fichier = cheminAbsolu(sortie);
       const format = verifierExtension(fichier, FORMATS_VOIX).slice(1);
       verifierSortie(fichier, ecraser);
+      const reglages = await lireReglages();
+      const voixChoisie = voix ? await trouverVoix(voix, ctx.mcpReq.signal) : reglages.voix;
+      const langueChoisie = langue ?? reglages.langue;
+      const nom = verifierLangue(langueChoisie);
 
       const { audio_data } = await appeler<{ audio_data: string }>(
         "/v1/audio/speech",
@@ -229,8 +269,8 @@ Exemple : « fais une version audio de cet article » -> texte="...", sortie="/U
           // La 3.0 refuse `language` et ne connaît pas les voix de Julien et Baptiste.
           model: "voxtral-mini-tts-3-1",
           input: texte,
-          voice_id: VOIX_FR[voix.toLowerCase().replace("é", "e")] ?? voix,
-          language: langue,
+          voice_id: voixChoisie.id,
+          language: langueChoisie,
           response_format: format
         },
         ctx.mcpReq.signal
@@ -238,7 +278,50 @@ Exemple : « fais une version audio de cet article » -> texte="...", sortie="/U
       const audio = Buffer.from(audio_data ?? "", "base64");
       if (!audio.length) throw new Error("Mistral a renvoyé un audio vide.");
       await ecrire(fichier, audio, ecraser);
-      return reponse(`Audio : ${fichier}\nTexte lu : ${texte.length} caractères`);
+      return reponse(`Audio : ${fichier}\nVoix : ${voixChoisie.nom} (${nom})\nTexte lu : ${texte.length} caractères`);
+    }
+  );
+
+  serveur.registerTool(
+    "reglages",
+    {
+      title: "Choisir la voix et la langue",
+      description: `Montre ou change la voix et la langue que l'outil parler utilise par défaut (gratuit).
+
+Renvoie les réglages actuels et les voix natives de la langue choisie, voix personnelles comprises. Sans argument, ne change rien.
+Pour une seule lecture dans une autre voix, passe plutôt voix ou langue à parler.
+Exemples : « quelles voix en espagnol ? » -> voix_de="es" ; « utilise toujours Camille » -> voix="camille"`,
+      inputSchema: z.strictObject({
+        voix: z.string().trim().min(1).optional().describe("Voix à enregistrer : nom ou identifiant"),
+        langue: z.string().regex(/^[a-z]{2,3}$/).optional().describe("Langue à enregistrer, ex. 'en'"),
+        voix_de: z.string().regex(/^[a-z]{2,3}$/).optional().describe("Lister les voix d'une autre langue, sans rien changer")
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    },
+    async ({ voix, langue, voix_de }, ctx) => {
+      const reglages = { ...(await lireReglages()) };
+      if (langue) {
+        verifierLangue(langue);
+        reglages.langue = langue;
+      }
+      const listee = voix_de ?? reglages.langue;
+      const nomListee = verifierLangue(listee);
+      if (voix) reglages.voix = await trouverVoix(voix, ctx.mcpReq.signal);
+      const disponibles = (await listerVoix(ctx.mcpReq.signal)).filter((v) => v.langues.includes(listee));
+      if (voix || langue) await ecrireReglages(reglages);
+
+      const native = reglages.voix.langues.includes(reglages.langue);
+      return reponse(
+        [
+          `Voix : ${reglages.voix.nom}`,
+          `Langue : ${nomLangue(reglages.langue) ?? reglages.langue}`,
+          ...(native ? [] : [`${reglages.voix.nom} n'est pas une voix native de cette langue : elle peut avoir un accent.`]),
+          ...(voix || langue ? ["Réglages enregistrés."] : [])
+        ].join("\n"),
+        disponibles.length
+          ? `Voix natives (${nomListee}) :\n${disponibles.map(decrire).join("\n")}`
+          : `Aucune voix native (${nomListee}). Les autres voix peuvent quand même essayer cette langue.`
+      );
     }
   );
 

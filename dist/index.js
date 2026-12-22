@@ -7,9 +7,9 @@ var __export = (target, all) => {
 
 // src/index.ts
 import { constants, existsSync, lstatSync, openAsBlob, realpathSync, statSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { basename, dirname, extname, isAbsolute, join as join2 } from "node:path";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
 var __create = Object.create;
@@ -23416,6 +23416,42 @@ function indexPages(pages) {
   return [...index].sort((a, b) => a - b);
 }
 
+// src/reglages.ts
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var voixFr = (nom, id, genre) => ({ id, nom, langues: ["fr"], genre, perso: false });
+var VOIX_FR = [
+  voixFr("Marie", "voice_592", "female"),
+  voixFr("Manon", "voice_3137", "female"),
+  voixFr("Lea", "voice_589", "female"),
+  voixFr("Camille", "voice_3141", "female"),
+  voixFr("Julien", "voice_3159", "male"),
+  voixFr("Baptiste", "voice_3161", "male")
+];
+var PAR_DEFAUT = { langue: "fr", voix: VOIX_FR[0] };
+var DOSSIER = process.env.CLAUDE_PLUGIN_DATA ?? join(homedir(), ".config", "mistral-mcp-server");
+var FICHIER = join(DOSSIER, "reglages.json");
+async function lireReglages() {
+  try {
+    const lu = JSON.parse(await readFile(FICHIER, "utf8"));
+    return {
+      langue: typeof lu.langue === "string" ? lu.langue : PAR_DEFAUT.langue,
+      voix: lu.voix?.id && lu.voix.nom && Array.isArray(lu.voix.langues) ? lu.voix : PAR_DEFAUT.voix
+    };
+  } catch {
+    return PAR_DEFAUT;
+  }
+}
+async function ecrireReglages(reglages) {
+  await mkdir(DOSSIER, { recursive: true });
+  await writeFile(FICHIER, `${JSON.stringify(reglages, null, 2)}
+`);
+}
+var normaliser = (texte) => texte.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").trim().toLowerCase();
+var chercherVoix = (demande, voix) => voix.find((v) => v.id === demande) ?? voix.find((v) => normaliser(v.nom) === normaliser(demande));
+var nomLangue = (code) => new Intl.DisplayNames("fr", { type: "language", fallback: "none" }).of(code);
+
 // src/index.ts
 var URL_API = process.env.MISTRAL_BASE_URL ?? "https://api.mistral.ai";
 var LIMITE_REPONSE = 25e3;
@@ -23438,14 +23474,6 @@ var TYPES_OCR = {
   ".avif": "image/avif",
   ".heic": "image/heic"
 };
-var VOIX_FR = {
-  marie: "voice_592",
-  manon: "voice_3137",
-  lea: "voice_589",
-  camille: "voice_3141",
-  julien: "voice_3159",
-  baptiste: "voice_3161"
-};
 var CONSEILS = {
   401: "Cl\xE9 API refus\xE9e. V\xE9rifie MISTRAL_API_KEY.",
   402: "Paiement requis. V\xE9rifie la facturation du compte Mistral.",
@@ -23460,12 +23488,12 @@ async function appeler(chemin, corps, signal) {
   let reponse2;
   try {
     reponse2 = await fetch(`${URL_API}${chemin}`, {
-      method: "POST",
+      method: corps ? "POST" : "GET",
       headers: {
         Authorization: `Bearer ${cle}`,
-        ...formulaire ? {} : { "Content-Type": "application/json" }
+        ...corps && !formulaire ? { "Content-Type": "application/json" } : {}
       },
-      body: formulaire ? corps : JSON.stringify(corps),
+      body: formulaire ? corps : corps && JSON.stringify(corps),
       signal
     });
   } catch (erreur) {
@@ -23481,8 +23509,40 @@ async function appeler(chemin, corps, signal) {
   }
   return await reponse2.json();
 }
+async function listerVoix(signal) {
+  const voix = new Map(VOIX_FR.map((v) => [v.id, v]));
+  let suite;
+  do {
+    const requete = new URLSearchParams({ page_size: "50", ...suite ? { page_token: suite } : {} });
+    const page = await appeler(`/v2/audio/voices?${requete}`, void 0, signal);
+    for (const v of page.data) {
+      const id = v.slug ?? v.id;
+      voix.set(id, {
+        id,
+        nom: v.name,
+        langues: [...new Set((v.languages ?? []).map((l) => l.split(/[_-]/)[0].toLowerCase()))],
+        genre: v.gender ?? "",
+        perso: v.type === "custom"
+      });
+    }
+    suite = page.next_page_token;
+  } while (suite);
+  return [...voix.values()].sort((a, b) => Number(b.perso) - Number(a.perso) || a.nom.localeCompare(b.nom, "fr"));
+}
+async function trouverVoix(demande, signal) {
+  const connue = chercherVoix(demande, VOIX_FR) ?? chercherVoix(demande, await listerVoix(signal));
+  if (!connue) throw new Error(`Voix \xAB ${demande} \xBB introuvable. L'outil reglages liste les voix de chaque langue.`);
+  return connue;
+}
+function verifierLangue(code) {
+  const nom = nomLangue(code);
+  if (!nom) throw new Error(`Langue \xAB ${code} \xBB inconnue. Code attendu, ex. 'fr', 'en' ou 'es'.`);
+  return nom;
+}
+var GENRES = { female: "femme", male: "homme", neutral: "neutre" };
+var decrire = (v) => `- ${v.nom} (${v.id})${GENRES[v.genre] ? `, ${GENRES[v.genre]}` : ""}${v.perso ? ", voix personnelle" : ""}`;
 function cheminAbsolu(chemin) {
-  const complet = chemin.startsWith("~/") ? join(homedir(), chemin.slice(2)) : chemin;
+  const complet = chemin.startsWith("~/") ? join2(homedir2(), chemin.slice(2)) : chemin;
   if (!isAbsolute(complet)) throw new Error(`Chemin absolu attendu, re\xE7u : ${chemin}`);
   return complet;
 }
@@ -23511,10 +23571,10 @@ function verifierSortie(chemin, ecraser2) {
     throw new Error(`${chemin} existe d\xE9j\xE0. Demande \xE0 l'utilisateur avant de relancer avec ecraser=true.`);
   }
 }
-var ecrire = (chemin, contenu, ecraser2) => writeFile(chemin, contenu, {
+var ecrire = (chemin, contenu, ecraser2) => writeFile2(chemin, contenu, {
   flag: constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | (ecraser2 ? constants.O_TRUNC : constants.O_EXCL)
 });
-var sansExtension = (chemin) => join(dirname(chemin), basename(chemin, extname(chemin)));
+var sansExtension = (chemin) => join2(dirname(chemin), basename(chemin, extname(chemin)));
 function reponse(entete, contenu = "") {
   const coupe = contenu.length > LIMITE_REPONSE;
   const texte = coupe ? `${contenu.slice(0, LIMITE_REPONSE)}
@@ -23527,7 +23587,7 @@ ${texte}` : entete }] };
 var ecraser = boolean2().default(false).describe("Remplacer les fichiers de sortie existants. Seulement si l'utilisateur l'a demand\xE9.");
 var annotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 function creerServeur() {
-  const serveur = new McpServer({ name: "mistral-mcp-server", version: "1.1.0" });
+  const serveur = new McpServer({ name: "mistral-mcp-server", version: "1.2.0" });
   serveur.registerTool(
     "transcrire",
     {
@@ -23589,12 +23649,12 @@ Exemple : \xAB fais les sous-titres de cet \xE9pisode \xBB -> fichier="/Users/mo
       description: `G\xE9n\xE8re un fichier audio \xE0 partir d'un texte avec Mistral Voxtral TTS (payant, factur\xE9 au caract\xE8re).
 
 Envoie du texte pr\xEAt \xE0 \xEAtre lu : sans Markdown, URL ni emoji.
-Exemple : \xAB fais une version audio de cet article \xBB -> texte="...", sortie="/Users/moi/article.mp3", voix="marie"`,
+Exemple : \xAB fais une version audio de cet article \xBB -> texte="...", sortie="/Users/moi/article.mp3"`,
       inputSchema: strictObject({
         texte: string2().trim().min(1).describe("Texte \xE0 lire"),
         sortie: string2().describe("Chemin absolu du fichier \xE0 cr\xE9er. L'extension choisit le format : .mp3, .wav, .flac ou .opus"),
-        voix: string2().trim().min(1).default("marie").describe("Voix fran\xE7aises : marie, manon, lea, camille, julien, baptiste. Accepte aussi tout voice_id Mistral."),
-        langue: string2().regex(/^[a-z]{2,3}$/).default("fr").describe("Langue parl\xE9e, ex. 'fr' ou 'en'"),
+        voix: string2().trim().min(1).optional().describe("Nom ou identifiant, ex. 'camille'. Omettre pour la voix choisie dans reglages (Marie au d\xE9part)."),
+        langue: string2().regex(/^[a-z]{2,3}$/).optional().describe("Langue du texte, ex. 'en'. \xC0 pr\xE9ciser si elle diff\xE8re de celle choisie dans reglages (fran\xE7ais au d\xE9part)."),
         ecraser
       }),
       annotations
@@ -23603,14 +23663,18 @@ Exemple : \xAB fais une version audio de cet article \xBB -> texte="...", sortie
       const fichier = cheminAbsolu(sortie);
       const format = verifierExtension(fichier, FORMATS_VOIX).slice(1);
       verifierSortie(fichier, ecraser2);
+      const reglages = await lireReglages();
+      const voixChoisie = voix ? await trouverVoix(voix, ctx.mcpReq.signal) : reglages.voix;
+      const langueChoisie = langue ?? reglages.langue;
+      const nom = verifierLangue(langueChoisie);
       const { audio_data } = await appeler(
         "/v1/audio/speech",
         {
           // La 3.0 refuse `language` et ne connaît pas les voix de Julien et Baptiste.
           model: "voxtral-mini-tts-3-1",
           input: texte,
-          voice_id: VOIX_FR[voix.toLowerCase().replace("\xE9", "e")] ?? voix,
-          language: langue,
+          voice_id: voixChoisie.id,
+          language: langueChoisie,
           response_format: format
         },
         ctx.mcpReq.signal
@@ -23619,7 +23683,48 @@ Exemple : \xAB fais une version audio de cet article \xBB -> texte="...", sortie
       if (!audio.length) throw new Error("Mistral a renvoy\xE9 un audio vide.");
       await ecrire(fichier, audio, ecraser2);
       return reponse(`Audio : ${fichier}
+Voix : ${voixChoisie.nom} (${nom})
 Texte lu : ${texte.length} caract\xE8res`);
+    }
+  );
+  serveur.registerTool(
+    "reglages",
+    {
+      title: "Choisir la voix et la langue",
+      description: `Montre ou change la voix et la langue que l'outil parler utilise par d\xE9faut (gratuit).
+
+Renvoie les r\xE9glages actuels et les voix natives de la langue choisie, voix personnelles comprises. Sans argument, ne change rien.
+Pour une seule lecture dans une autre voix, passe plut\xF4t voix ou langue \xE0 parler.
+Exemples : \xAB quelles voix en espagnol ? \xBB -> voix_de="es" ; \xAB utilise toujours Camille \xBB -> voix="camille"`,
+      inputSchema: strictObject({
+        voix: string2().trim().min(1).optional().describe("Voix \xE0 enregistrer : nom ou identifiant"),
+        langue: string2().regex(/^[a-z]{2,3}$/).optional().describe("Langue \xE0 enregistrer, ex. 'en'"),
+        voix_de: string2().regex(/^[a-z]{2,3}$/).optional().describe("Lister les voix d'une autre langue, sans rien changer")
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    },
+    async ({ voix, langue, voix_de }, ctx) => {
+      const reglages = { ...await lireReglages() };
+      if (langue) {
+        verifierLangue(langue);
+        reglages.langue = langue;
+      }
+      const listee = voix_de ?? reglages.langue;
+      const nomListee = verifierLangue(listee);
+      if (voix) reglages.voix = await trouverVoix(voix, ctx.mcpReq.signal);
+      const disponibles = (await listerVoix(ctx.mcpReq.signal)).filter((v) => v.langues.includes(listee));
+      if (voix || langue) await ecrireReglages(reglages);
+      const native = reglages.voix.langues.includes(reglages.langue);
+      return reponse(
+        [
+          `Voix : ${reglages.voix.nom}`,
+          `Langue : ${nomLangue(reglages.langue) ?? reglages.langue}`,
+          ...native ? [] : [`${reglages.voix.nom} n'est pas une voix native de cette langue : elle peut avoir un accent.`],
+          ...voix || langue ? ["R\xE9glages enregistr\xE9s."] : []
+        ].join("\n"),
+        disponibles.length ? `Voix natives (${nomListee}) :
+${disponibles.map(decrire).join("\n")}` : `Aucune voix native (${nomListee}). Les autres voix peuvent quand m\xEAme essayer cette langue.`
+      );
     }
   );
   serveur.registerTool(
@@ -23645,7 +23750,7 @@ Exemple : \xAB r\xE9cup\xE8re les tableaux des pages 2 \xE0 4 \xBB -> fichier="/
       if (statSync(document).size > TAILLE_MAX_OCR) throw new Error("Document trop volumineux : 50 Mo maximum.");
       const selection = pages === void 0 ? void 0 : indexPages(pages);
       const type = TYPES_OCR[extname(document).toLowerCase()];
-      const url2 = `data:${type};base64,${(await readFile(document)).toString("base64")}`;
+      const url2 = `data:${type};base64,${(await readFile2(document)).toString("base64")}`;
       const resultat = await appeler(
         "/v1/ocr",
         {
