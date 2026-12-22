@@ -1,6 +1,6 @@
 // Vrai client MCP + vrai serveur en stdio, face à une fausse API Mistral locale.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,6 +129,32 @@ test("ocr : PDF et image, pages converties, .md écrit", async () => {
 
 test("un fichier quelconque n'est jamais envoyé", async () => {
   for (const outil of ["ocr", "transcrire"]) assert.ok((await appel(outil, { fichier: fichier(`secret-${outil}.env`) })).erreur);
+  assert.equal(requetes.length, 0);
+});
+
+test("un lien symbolique ne contourne pas le contrôle d'extension", async () => {
+  const secret = fichier("secret.env", "CLE=1");
+  for (const [outil, nom] of [["ocr", "piege.pdf"], ["transcrire", "piege.mp3"]]) {
+    symlinkSync(secret, join(dossier, nom));
+    const r = await appel(outil, { fichier: join(dossier, nom) });
+    assert.ok(r.erreur);
+    assert.match(r.texte, /non prise en charge/);
+  }
+  assert.equal(requetes.length, 0);
+});
+
+test("n'écrit jamais à travers un lien symbolique, même avec ecraser", async () => {
+  prochaine = { json: { audio_data: Buffer.from("son").toString("base64") } };
+  const cible = fichier("important.txt", "intact");
+  symlinkSync(cible, join(dossier, "lien.mp3"));
+  symlinkSync(join(dossier, "absent.txt"), join(dossier, "casse.mp3"));
+  for (const nom of ["lien.mp3", "casse.mp3"]) {
+    const r = await appel("parler", { texte: "Bonjour", sortie: join(dossier, nom), ecraser: true });
+    assert.ok(r.erreur);
+    assert.match(r.texte, /lien symbolique/);
+  }
+  assert.equal(readFileSync(cible, "utf8"), "intact");
+  assert.equal(existsSync(join(dossier, "absent.txt")), false);
   assert.equal(requetes.length, 0);
 });
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, openAsBlob, statSync } from "node:fs";
+import { constants, existsSync, lstatSync, openAsBlob, realpathSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
@@ -102,19 +102,30 @@ function entree(chemin: string, acceptees: string[]): string {
   const complet = cheminAbsolu(chemin);
   verifierExtension(complet, acceptees);
   if (!statSync(complet, { throwIfNoEntry: false })?.isFile()) throw new Error(`Fichier introuvable : ${complet}`);
-  return complet;
+  // Un lien « x.pdf » peut viser n'importe quel fichier : c'est la cible réelle qui compte.
+  const reel = realpathSync(complet);
+  verifierExtension(reel, acceptees);
+  return reel;
 }
 
 /** À appeler avant l'API : une erreur d'écriture après coup ferait payer pour rien. */
 function verifierSortie(chemin: string, ecraser: boolean): void {
   if (!existsSync(dirname(chemin))) throw new Error(`Dossier introuvable : ${dirname(chemin)}`);
-  if (!ecraser && existsSync(chemin)) {
+  const existant = lstatSync(chemin, { throwIfNoEntry: false });
+  if (existant && !existant.isFile()) {
+    throw new Error(`${chemin} est un lien symbolique ou un dossier : écriture refusée. Choisis un autre nom.`);
+  }
+  if (!ecraser && existant) {
     throw new Error(`${chemin} existe déjà. Demande à l'utilisateur avant de relancer avec ecraser=true.`);
   }
 }
 
+/** O_NOFOLLOW : refuse aussi un lien créé entre la vérification et l'écriture. */
 const ecrire = (chemin: string, contenu: string | Buffer, ecraser: boolean) =>
-  writeFile(chemin, contenu, { flag: ecraser ? "w" : "wx" });
+  writeFile(chemin, contenu, {
+    flag:
+      constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | (ecraser ? constants.O_TRUNC : constants.O_EXCL)
+  });
 
 const sansExtension = (chemin: string) => join(dirname(chemin), basename(chemin, extname(chemin)));
 
