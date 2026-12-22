@@ -1,0 +1,179 @@
+// Vrai client MCP + vrai serveur en stdio, face à une fausse API Mistral locale.
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, beforeEach, test } from "node:test";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { indexPages, versSrt, versTexte } from "../dist/format.js";
+
+const SEGMENTS = [
+  { start: 0, end: 3.2, text: " Bonjour et bienvenue.", speaker_id: "speaker_1" },
+  { start: 3.2, end: 5, text: " On commence.", speaker_id: "speaker_1" },
+  { start: 3661.5, end: 3663, text: " Merci !", speaker_id: "speaker_2" }
+];
+let api, client, dossier, requetes, prochaine;
+
+async function connecter(env) {
+  const c = new Client({ name: "test", version: "1.0.0" });
+  await c.connect(new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"], env, stderr: "ignore" }));
+  return c;
+}
+const appel = async (name, args, c = client) => {
+  const r = await c.callTool({ name, arguments: args });
+  return { erreur: r.isError === true, texte: r.content[0].text };
+};
+const fichier = (nom, contenu = "x") => {
+  const chemin = join(dossier, nom);
+  writeFileSync(chemin, contenu);
+  return chemin;
+};
+
+before(async () => {
+  api = createServer((req, res) => {
+    const morceaux = [];
+    req.on("data", (m) => morceaux.push(m)).on("end", async () => {
+      const brut = Buffer.concat(morceaux);
+      const type = req.headers["content-type"];
+      const corps = type.startsWith("multipart/")
+        ? await new Response(brut, { headers: { "content-type": type } }).formData()
+        : JSON.parse(brut);
+      requetes.push({ url: req.url, auth: req.headers.authorization, corps });
+      res.writeHead(prochaine.statut ?? 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(prochaine.json));
+    });
+  });
+  await new Promise((ok) => api.listen(0, "127.0.0.1", ok));
+  client = await connecter({ MISTRAL_API_KEY: "cle-test", MISTRAL_BASE_URL: `http://127.0.0.1:${api.address().port}` });
+});
+after(async () => {
+  await client?.close();
+  api?.close();
+});
+beforeEach(() => {
+  dossier = mkdtempSync(join(tmpdir(), "mistral-mcp-"));
+  requetes = [];
+});
+
+test("expose exactement les 3 outils", async () => {
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["ocr", "parler", "transcrire"]);
+});
+
+test("transcrire : envoie l'audio, écrit .txt et .srt", async () => {
+  prochaine = { json: { text: "…", segments: SEGMENTS, usage: { prompt_audio_seconds: 3663 } } };
+  const audio = fichier("épisode 1.mp3", "octets-audio");
+  const r = await appel("transcrire", { fichier: audio, langue: "fr", vocabulaire: ["Conflans", "Alder, Creek"] });
+  assert.equal(r.erreur, false, r.texte);
+
+  const [{ url, auth, corps }] = requetes;
+  assert.equal(url, "/v1/audio/transcriptions");
+  assert.equal(auth, "Bearer cle-test");
+  assert.equal(await corps.get("file").text(), "octets-audio");
+  assert.equal(corps.get("diarize"), "true");
+  assert.equal(corps.get("timestamp_granularities"), "segment");
+  assert.equal(corps.get("language"), "fr");
+  assert.deepEqual(corps.getAll("context_bias"), ["Conflans", "Alder, Creek"]);
+
+  assert.equal(
+    readFileSync(join(dossier, "épisode 1.txt"), "utf8"),
+    "[00:00:00] speaker_1 : Bonjour et bienvenue. On commence.\n\n[01:01:01] speaker_2 : Merci !\n"
+  );
+  assert.match(readFileSync(join(dossier, "épisode 1.srt"), "utf8"), /3\n01:01:01,500 --> 01:01:03,000\nMerci !/);
+});
+
+test("ne remplace rien et ne paie rien sans ecraser", async () => {
+  prochaine = { json: { text: "…", segments: SEGMENTS } };
+  const audio = fichier("a.mp3");
+  const srt = fichier("a.srt", "sous-titres corrigés");
+  const refus = await appel("transcrire", { fichier: audio });
+  assert.ok(refus.erreur);
+  assert.equal(requetes.length, 0);
+  assert.equal(readFileSync(srt, "utf8"), "sous-titres corrigés");
+  assert.equal(existsSync(join(dossier, "a.txt")), false);
+
+  assert.equal((await appel("transcrire", { fichier: audio, ecraser: true })).erreur, false);
+  assert.match(readFileSync(srt, "utf8"), /Bonjour/);
+});
+
+test("parler : voix française, format selon l'extension", async () => {
+  prochaine = { json: { audio_data: Buffer.from("son").toString("base64") } };
+  const sortie = join(dossier, "article.mp3");
+  const r = await appel("parler", { texte: "Bonjour", sortie, voix: "Léa" });
+  assert.equal(r.erreur, false, r.texte);
+  assert.equal(readFileSync(sortie, "utf8"), "son");
+  assert.deepEqual(requetes[0].corps, {
+    model: "voxtral-mini-tts-3-1", input: "Bonjour", voice_id: "voice_589", language: "fr", response_format: "mp3"
+  });
+  assert.ok((await appel("parler", { texte: "Bonjour", sortie: join(dossier, "x.txt") })).erreur);
+  assert.ok((await appel("parler", { texte: "Bonjour", sortie: "relatif.mp3" })).erreur);
+  assert.equal(requetes.length, 1);
+});
+
+test("ocr : PDF et image, pages converties, .md écrit", async () => {
+  prochaine = { json: { pages: [{ index: 1, markdown: "| a | b |" }], usage_info: { pages_processed: 1 } } };
+  const r = await appel("ocr", { fichier: fichier("scan.pdf", "pdf"), pages: "2" });
+  assert.equal(r.erreur, false, r.texte);
+  assert.deepEqual(requetes[0].corps, {
+    model: "mistral-ocr-latest",
+    document: { type: "document_url", document_url: `data:application/pdf;base64,${Buffer.from("pdf").toString("base64")}` },
+    pages: [1]
+  });
+  assert.equal(readFileSync(join(dossier, "scan.md"), "utf8"), "<!-- page 2 -->\n\n| a | b |\n");
+
+  await appel("ocr", { fichier: fichier("photo.JPG", "img") });
+  assert.equal(requetes[1].corps.document.type, "image_url");
+});
+
+test("un fichier quelconque n'est jamais envoyé", async () => {
+  for (const outil of ["ocr", "transcrire"]) assert.ok((await appel(outil, { fichier: fichier(`secret-${outil}.env`) })).erreur);
+  assert.equal(requetes.length, 0);
+});
+
+test("texte long : réponse coupée, fichier complet", async () => {
+  prochaine = { json: { pages: [{ index: 0, markdown: "a".repeat(60_000) }] } };
+  const r = await appel("ocr", { fichier: fichier("long.pdf") });
+  assert.ok(r.texte.length < 26_000);
+  assert.match(r.texte, /Lis le fichier pour la suite/);
+  assert.ok(readFileSync(join(dossier, "long.md"), "utf8").length > 60_000);
+});
+
+test("erreurs API lisibles, sans la clé", async () => {
+  prochaine = { statut: 401, json: { detail: "Unauthorized" } };
+  const r = await appel("ocr", { fichier: fichier("a.pdf") });
+  assert.ok(r.erreur);
+  assert.match(r.texte, /Clé API refusée.*401/);
+  assert.doesNotMatch(r.texte, /cle-test/);
+});
+
+test("sans clé : démarre et explique quoi faire", async () => {
+  const sansCle = await connecter({});
+  try {
+    const r = await appel("ocr", { fichier: fichier("a.pdf") }, sansCle);
+    assert.ok(r.erreur);
+    assert.match(r.texte, /MISTRAL_API_KEY est absente/);
+  } finally {
+    await sansCle.close();
+  }
+});
+
+test("indexPages", () => {
+  assert.deepEqual(indexPages("1-3, 5,2"), [0, 1, 2, 4]);
+  for (const faux of ["", "0", "3-1", "a", "1,", "1-9999999999"]) assert.throws(() => indexPages(faux), /Pages invalides/);
+});
+
+test("versSrt découpe les longs segments sans perdre ni mot ni temps", () => {
+  const texte = Array.from({ length: 60 }, (_, i) => `mot${i}`).join(" ");
+  const blocs = versSrt([{ start: 10, end: 40, text: texte }]).trim().split("\n\n").map((b) => b.split("\n"));
+  assert.ok(blocs.length > 1);
+  assert.ok(blocs.every(([, , t]) => t.length <= 84));
+  assert.equal(blocs.map((b) => b[2]).join(" "), texte);
+  assert.ok(blocs[0][1].startsWith("00:00:10,000"));
+  assert.ok(blocs.at(-1)[1].endsWith("00:00:40,000"));
+});
+
+test("versTexte sans intervenants garde un repère par segment", () => {
+  assert.equal(versTexte([{ start: 0, end: 1, text: "a" }, { start: 1, end: 2, text: "b" }]), "[00:00:00] a\n\n[00:00:01] b");
+});
